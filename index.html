@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="robots" content="noindex, nofollow, noarchive" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Edge Evaluation Workbench · Protected Preview</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Chivo:wght@400;500;600;700;800&family=IBM+Plex+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <style id="gate-style">
+    :root {
+      --bg: #0b1926;
+      --card: #12283c;
+      --border: #234969;
+      --mint: #88e2d2;
+      --teal: #0b7a75;
+      --text: #f0f4f8;
+      --muted: #9fb3c8;
+      --err: #fda4af;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      font-family: "Noto Sans SC", -apple-system, BlinkMacSystemFont, sans-serif;
+      background: radial-gradient(circle at 20% 20%, #15344f 0%, var(--bg) 65%);
+      color: var(--text);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+    }
+    .gate-card {
+      width: 100%;
+      max-width: 420px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-top: 3px solid var(--mint);
+      border-radius: 10px;
+      padding: 28px 26px 24px;
+      box-shadow: 0 18px 42px rgba(0, 0, 0, 0.35);
+    }
+    .gate-tag {
+      display: inline-block;
+      font-family: "IBM Plex Mono", monospace;
+      font-size: 11px;
+      color: var(--mint);
+      background: rgba(136, 226, 210, 0.1);
+      border: 1px solid rgba(136, 226, 210, 0.3);
+      padding: 3px 8px;
+      border-radius: 4px;
+      margin-bottom: 12px;
+    }
+    .gate-card h1 {
+      margin: 0 0 8px;
+      font-size: 19px;
+      font-weight: 700;
+      letter-spacing: 0.2px;
+    }
+    .gate-card p {
+      margin: 0 0 18px;
+      font-size: 13px;
+      line-height: 1.6;
+      color: var(--muted);
+    }
+    .gate-form {
+      display: flex;
+      gap: 8px;
+    }
+    .gate-input {
+      flex: 1;
+      padding: 10px 12px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: #0c1d2c;
+      color: var(--text);
+      font-family: "IBM Plex Mono", monospace;
+      font-size: 13.5px;
+      outline: none;
+    }
+    .gate-input:focus {
+      border-color: var(--mint);
+    }
+    .gate-btn {
+      padding: 10px 16px;
+      border-radius: 6px;
+      border: none;
+      background: var(--teal);
+      color: #fff;
+      font-size: 13.5px;
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .gate-btn:hover { background: #0e908a; }
+    .gate-btn:disabled { opacity: 0.6; cursor: wait; }
+    .gate-msg {
+      margin-top: 12px;
+      font-size: 12.5px;
+      min-height: 18px;
+      color: var(--muted);
+    }
+    .gate-msg.err { color: var(--err); }
+  </style>
+</head>
+<body>
+  <div class="gate-card" id="gateCard">
+    <span class="gate-tag">AES-256-GCM PROTECTED</span>
+    <h1>端侧模型评测工作台 · 访问验证</h1>
+    <p>静态数据包已在本地经 PBKDF2-SHA256 与 AES-256-GCM 加密封装。请输入访问口令在浏览器内存中解密加载。</p>
+    <form class="gate-form" id="gateForm">
+      <input class="gate-input" id="gateInput" type="password" placeholder="输入访问口令" autocomplete="current-password" required />
+      <button class="gate-btn" id="gateBtn" type="submit">解密进入</button>
+    </form>
+    <div class="gate-msg" id="gateMsg"></div>
+  </div>
+
+  <script>
+  (function () {
+    "use strict";
+    const ITERS = 210000;
+    const form = document.getElementById("gateForm");
+    const input = document.getElementById("gateInput");
+    const btn = document.getElementById("gateBtn");
+    const msg = document.getElementById("gateMsg");
+    let cachedPacket = null;
+
+    async function fetchPacket() {
+      if (cachedPacket) return cachedPacket;
+      const res = await fetch("./payload.bin?v=75b00ea653", { cache: "no-store" });
+      if (!res.ok) throw new Error("数据包下载失败 (" + res.status + ")");
+      cachedPacket = new Uint8Array(await res.arrayBuffer());
+      return cachedPacket;
+    }
+
+    async function gunzipBytes(u8) {
+      const ds = new DecompressionStream("gzip");
+      const writer = ds.writable.getWriter();
+      writer.write(u8);
+      writer.close();
+      const buf = await new Response(ds.readable).arrayBuffer();
+      return new TextDecoder("utf-8").decode(buf);
+    }
+
+    async function unlock(passcode) {
+      btn.disabled = true;
+      msg.className = "gate-msg";
+      msg.textContent = "正在派生密钥并解密数据包…";
+      try {
+        const pkt = await fetchPacket();
+        const salt = pkt.slice(0, 16);
+        const iv = pkt.slice(16, 28);
+        const ct = pkt.slice(28);
+
+        const baseKey = await crypto.subtle.importKey(
+          "raw",
+          new TextEncoder().encode(passcode.trim()),
+          "PBKDF2",
+          false,
+          ["deriveKey"]
+        );
+        const aesKey = await crypto.subtle.deriveKey(
+          { name: "PBKDF2", salt: salt, iterations: ITERS, hash: "SHA-256" },
+          baseKey,
+          { name: "AES-GCM", length: 256 },
+          false,
+          ["decrypt"]
+        );
+        const decBuf = await crypto.subtle.decrypt({ name: "AES-GCM", iv: iv }, aesKey, ct);
+        const jsonStr = await gunzipBytes(new Uint8Array(decBuf));
+        const app = JSON.parse(jsonStr);
+
+        // Scrub URL hash immediately so passcode does not linger in address bar
+        if (location.hash) {
+          history.replaceState(null, "", location.pathname + location.search);
+        }
+
+        document.title = app.title || "Edge Evaluation Workbench";
+        const gateStyle = document.getElementById("gate-style");
+        if (gateStyle) gateStyle.remove();
+
+        const styleEl = document.createElement("style");
+        styleEl.textContent = app.css;
+        document.head.appendChild(styleEl);
+
+        document.body.innerHTML = app.bodyHtml;
+
+        const s1 = document.createElement("script");
+        s1.textContent = app.trajJs;
+        document.body.appendChild(s1);
+
+        const s2 = document.createElement("script");
+        s2.textContent = app.appJs;
+        document.body.appendChild(s2);
+      } catch (e) {
+        btn.disabled = false;
+        msg.className = "gate-msg err";
+        msg.textContent = "访问口令错误或浏览器不支持 WebCrypto 解密。";
+      }
+    }
+
+    form.addEventListener("submit", function (ev) {
+      ev.preventDefault();
+      if (input.value.trim()) unlock(input.value.trim());
+    });
+
+    // Support one-click fragment link: #k=<passcode> (fragment is never sent over HTTP)
+    const hash = location.hash || "";
+    const m = hash.match(/[#&]k=([^&]+)/);
+    if (m && m[1]) {
+      const k = decodeURIComponent(m[1]);
+      input.value = k;
+      unlock(k);
+    }
+  })();
+  </script>
+</body>
+</html>
